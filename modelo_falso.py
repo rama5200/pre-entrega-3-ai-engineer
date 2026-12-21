@@ -1,11 +1,13 @@
 """Modelo falso para LangChain: prueba la cadena completa gratis y sin API key."""
 
 import json
+import re
 from operator import itemgetter
 
-from langchain_core.language_models import FakeMessagesListChatModel
+from langchain_core.language_models import BaseChatModel, FakeMessagesListChatModel
 from langchain_core.messages import AIMessage
 from langchain_core.output_parsers import PydanticOutputParser
+from langchain_core.outputs import ChatGeneration, ChatResult
 from langchain_core.runnables import Runnable, RunnableMap, RunnablePassthrough
 
 
@@ -59,3 +61,31 @@ RESPUESTAS_MOCK = [
         }
     ),
 ]
+
+
+class ModeloFalsoRAG(BaseChatModel):
+    """Responde solo la pregunta de ejemplo de main.py; al resto le dice "No lo sé".
+
+    Sirve para ver el recorrido completo sin API key. No demuestra que un modelo real
+    evite inventar: para eso hay que usar LLM_PROVIDER=openai o anthropic.
+    """
+
+    @property
+    def _llm_type(self) -> str:
+        return "falso-rag"
+
+    def _generate(self, messages, stop=None, run_manager=None, **kwargs) -> ChatResult:
+        contexto, pregunta = messages[0].content, messages[-1].content
+        salida = {"respuesta": "No lo sé", "fragmentos_usados": []}
+        if "vencen los secretos" in pregunta:
+            # Busca qué fragmento trae el dato, para citar el correcto.
+            for numero, texto in re.findall(
+                r'<fragmento numero="(\d+)".*?>\n(.*?)</fragmento>', contexto, re.DOTALL
+            ):
+                if "vencen a los 90 días" in texto:
+                    salida = {
+                        "respuesta": "Los secretos vencen a los 90 días.",
+                        "fragmentos_usados": [int(numero)],
+                    }
+        mensaje = respuesta_falsa(salida)
+        return ChatResult(generations=[ChatGeneration(message=mensaje)])

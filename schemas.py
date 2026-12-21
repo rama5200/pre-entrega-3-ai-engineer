@@ -49,3 +49,36 @@ class AnalisisTecnico(BaseModel):
         if not valor.strip():
             raise ValueError("el resumen está vacío")
         return valor
+
+
+# --- Entrega 3: RAG ---------------------------------------------------------------
+
+NO_LO_SE = "No lo sé"
+
+
+class RespuestaLLM(BaseModel):
+    """Lo que escribe el modelo: la respuesta y los números de los fragmentos usados."""
+
+    respuesta: str = Field(
+        description=f'Respuesta en español, o exactamente "{NO_LO_SE}" si no está en el contexto'
+    )
+    fragmentos_usados: list[int] = Field(
+        description="Números de los fragmentos que respaldan la respuesta. "
+        f'Lista vacía solo si la respuesta es "{NO_LO_SE}"'
+    )
+
+
+class Referencia(BaseModel):
+    """De dónde salió la respuesta. La arma el código, no el modelo."""
+
+    fuente: str
+    fragmento: int = Field(description="Posición del fragmento dentro del archivo")
+    distancia: float = Field(description="Distancia coseno: más chica, más parecido")
+    texto: str
+
+
+class RespuestaRAG(BaseModel):
+    """Lo que devuelve get_rag_response()."""
+
+    respuesta: str
+    referencias: list[Referencia]

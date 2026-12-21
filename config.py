@@ -13,6 +13,7 @@ class Settings(BaseModel):
     openai_model: str
     anthropic_api_key: SecretStr
     anthropic_model: str
+    embeddings_provider: str
 
 
 def cargar_settings() -> Settings:
@@ -23,4 +24,5 @@ def cargar_settings() -> Settings:
         openai_model=os.getenv("OPENAI_MODEL") or "gpt-6-luna",
         anthropic_api_key=SecretStr(os.getenv("ANTHROPIC_API_KEY", "").strip()),
         anthropic_model=os.getenv("ANTHROPIC_MODEL") or "claude-haiku-5-5",
+        embeddings_provider=os.getenv("EMBEDDINGS_PROVIDER", "local").strip().lower(),
     )
