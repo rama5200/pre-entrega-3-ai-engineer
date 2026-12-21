@@ -1,6 +1,24 @@
-# Pre-entrega 1: cliente de LLM asíncrono
+# Pre-entrega 2: pipeline de extracción validado
 
-Un cliente en Python 3.12 que habla con OpenAI o Anthropic usando el mismo código. El proveedor se elige en el archivo `.env`. Incluye respuesta completa, streaming, validación con Pydantic y manejo de errores.
+Recibe un texto técnico suelto (un log de error, una descripción de arquitectura) y devuelve un objeto validado con las tecnologías, la criticidad y un resumen. Está hecho con LangChain (LCEL) y Pydantic, sobre la base de la [pre-entrega 1](https://github.com/rama5200/pre-entrega-1-ai-engineer).
+
+## Ejemplo
+
+Entrada:
+
+```text
+ERROR 503: la API en FastAPI no responde. Redis da timeouts y PostgreSQL llegó al máximo de conexiones.
+```
+
+Salida (con `LLM_PROVIDER=mock`; con un modelo real, el resumen cambia):
+
+```json
+{
+  "tecnologias": ["FastAPI", "Redis", "PostgreSQL"],
+  "nivel_de_criticidad": "alta",
+  "resumen_tecnico": "API con caché en Redis y persistencia en PostgreSQL; cuello de botella en conexiones concurrentes."
+}
+```
 
 ## Cómo ejecutarlo
 
@@ -38,7 +56,20 @@ Un cliente en Python 3.12 que habla con OpenAI o Anthropic usando el mismo códi
    python main.py
    ```
 
-`main.py` pregunta "¿Qué es la entropía?" dos veces: primero en modo normal y después en streaming. Con `LLM_PROVIDER=mock` funciona gratis y sin API key.
+`main.py` analiza un texto claro y uno ambiguo (la prueba de estrés). Con `LLM_PROVIDER=mock` funciona gratis y sin API key: las respuestas son fijas, y la primera del texto ambiguo viene mal a propósito para que se vea un reintento:
+
+```text
+INFO: Intento 1 de 3: consultando al modelo
+WARNING: Respuesta rechazada: tecnologias: List should have at least 1 item after validation, not 0
+INFO: Intento 2 de 3: consultando al modelo
+INFO: Validación OK: 1 tecnologías, criticidad media
+```
+
+Para correr los tests, que tampoco usan API key:
+
+```bash
+python -m pytest -v
+```
 
 ## Variables de entorno
 
@@ -52,27 +83,38 @@ Un cliente en Python 3.12 que habla con OpenAI o Anthropic usando el mismo códi
 
 El `.env` está en `.gitignore`: las keys no se suben al repositorio.
 
+## Cómo funciona
+
+```python
+cadena = prompt | model.with_structured_output(AnalisisTecnico, ...) | RunnableLambda(verificar)
+cadena.with_retry(...)
+```
+
+1. **`prompt`**: un `ChatPromptTemplate` con dos variables, `{texto}` y `{instrucciones_formato}`.
+2. **`model.with_structured_output(AnalisisTecnico)`**: el modelo responde un JSON con la forma del esquema, y LangChain lo convierte en un objeto de Pydantic.
+3. **`verificar`**: revisa el `finish_reason` antes de aceptar el objeto. Hace falta porque LangChain completa los JSON cortados: un resumen por la mitad podría pasar como válido. Para tener ese dato se usa `include_raw=True`.
+4. **`.with_retry()`**: si la respuesta vino cortada, mal formada o no cumple el esquema, vuelve a preguntar, hasta 3 intentos en total.
+
+`process_text(text)` ejecuta la cadena con `await cadena.ainvoke(...)` y registra cada intento en el log. Nunca corta el programa por un error del modelo o del proveedor:
+
+| Qué pasa | Qué hace |
+|---|---|
+| Respuesta cortada, mal formada o inválida | Reintenta. Después de 3 intentos, devuelve `None` |
+| Límite de uso, red o error 5xx | Lo reintenta el SDK (`max_retries`). Si sigue, devuelve `None` |
+| API key inválida o el modelo se niega a responder | No reintenta, porque no serviría. Devuelve `None` |
+
+En todos los casos el motivo queda en el log. Si falta la API key en el `.env`, `main.py` muestra un error de configuración.
+
 ## Archivos
+
+Nuevos en esta entrega:
 
 | Archivo | Qué hace |
 |---|---|
-| `schemas.py` | Modelos de Pydantic: `ChatMessage`, `ModelConfig` y `ModelResponse` |
-| `config.py` | Lee el `.env` |
-| `base.py` | `BaseLLMClient`, la clase abstracta con `generate()` y `stream()` |
-| `cliente_openai.py` | `OpenAIClient`, con `AsyncOpenAI` |
-| `cliente_anthropic.py` | `AnthropicClient`, con `AsyncAnthropic` |
-| `cliente_mock.py` | `MockClient`, un cliente falso para probar sin gastar |
-| `errores.py` | Convierte las excepciones de los SDK en mensajes claros |
-| `manager.py` | `AsyncLLMManager`, que elige el cliente según `LLM_PROVIDER` |
-| `main.py` | Prueba el modo normal y el streaming |
+| `schemas.py` | Suma `AnalisisTecnico`, el modelo de Pydantic de la salida |
+| `chain.py` | El prompt, el modelo, la cadena con reintentos y `process_text()` |
+| `modelo_falso.py` | Modelo falso de LangChain, para el modo `mock` y los tests |
+| `main.py` | Script de prueba asíncrono |
+| `tests/test_chain.py` | Tests del pipeline |
 
-## Manejo de errores
-
-- Los errores temporales (límite de uso, red, timeout y errores 5xx) se reintentan hasta 3 veces, con una espera que crece en cada intento. Lo hacen los SDK oficiales con `max_retries`.
-- Si el error continúa, o si la API key es inválida, el programa no se corta: `generate()` devuelve un `ModelResponse` con el campo `error`, y `stream()` termina con un fragmento que empieza con `[Error]`.
-
-## Diferencias entre proveedores
-
-- **Temperatura:** `ModelConfig` la valida entre 0 y 2. OpenAI la usa. Los modelos actuales de Claude no la aceptan, así que `AnthropicClient` no la envía.
-- **Modelos de OpenAI:** el cliente apaga el razonamiento (`reasoning_effort="none"`) para poder usar la temperatura. Si cambiás `OPENAI_MODEL`, elegí uno que acepte ese valor, como `gpt-6-luna` o `gpt-6-sol`.
-- **`max_tokens` en Claude:** incluye los tokens de razonamiento. Con un valor muy bajo, el modelo puede quedarse sin lugar para el texto.
+De la entrega 1 se reutilizan `config.py` (lee el `.env`), `errores.py` (mensajes de error, timeout y reintentos de red) y `ModelConfig`. También siguen los clientes propios (`base.py`, `cliente_*.py` y `manager.py`), que ahora se prueban con `python demo_clientes.py`. El pipeline no los usa: su lugar lo ocupan `ChatOpenAI` y `ChatAnthropic`.
